@@ -147,18 +147,19 @@ jobs:
           cd build
           make -j $(nproc)
 
+      # note: isolated build dir so the earlier Werror configure cannot leak state into the compared records
       - name: Build HIP kernel resource metrics
         id: vgpr_check
         shell: bash
         run: |
-          cmake -B build -S . \
+          cmake -B build-metrics -S . \
             -DCMAKE_HIP_COMPILER="$(hipconfig -l)/clang" \
             -DGPU_TARGETS=gfx908 \
             -DGGML_HIP=ON \
             -DGGML_HIP_EXPORT_METRICS=On \
             -DCMAKE_HIP_FLAGS="-Xarch_device -fsave-optimization-record=yaml -Xarch_device -foptimization-record-passes=kernel-resource-usage" \
             -DCMAKE_BUILD_TYPE=Release
-          cd build
+          cd build-metrics
           set -o pipefail
           CCACHE_DISABLE=1 make -j $(nproc) ggml-hip 2>&1 | tee metrics.log | sed -e '/Rpass-analysis=kernel-resource-usage/d' -e '/remark:/d' -e '/^$/d'
           echo "Optimization record files:"
@@ -175,7 +176,7 @@ jobs:
       - name: Check VGPR limit on master
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
         run: |
-          "$GGML_PYTHON" scripts/hip/gcn-cdna-metrics.py vgpr build/ggml/src/ggml-hip
+          "$GGML_PYTHON" scripts/hip/gcn-cdna-metrics.py vgpr build-metrics/ggml/src/ggml-hip
 
       # On master pushes, cache the device optimization records as the baseline for PR checks.
       - name: Save master metrics baseline
@@ -183,9 +184,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p hip-baseline-metrics
-          find build/ggml/src/ggml-hip -type f -name '*.opt.yaml' -exec cp --parents {} hip-baseline-metrics/ \;
+          find build-metrics/ggml/src/ggml-hip -type f -name '*.opt.yaml' -exec cp --parents {} hip-baseline-metrics/ \;
           set -o pipefail
-          find build/ggml/src/ggml-hip -type f -name '*-hip-amdgcn-*.out' -exec llvm-nm --defined-only --format=posix --print-size --radix=d {} + | awk 'NF == 4 && $2 ~ /^[TtWw]$/ && $4 > 0 { print $1 "\t" $4 }' > hip-baseline-metrics/code-sizes.tsv
+          find build-metrics/ggml/src/ggml-hip -type f -name '*-hip-amdgcn-*.out' -exec llvm-nm --defined-only --format=posix --print-size --radix=d {} + | awk 'NF == 4 && $2 ~ /^[TtWw]$/ && $4 > 0 { print $1 "\t" $4 }' > hip-baseline-metrics/code-sizes.tsv
           test -s hip-baseline-metrics/code-sizes.tsv
 
       - name: Cache master metrics baseline
@@ -294,7 +295,7 @@ jobs:
         run: |
           # The PR optimization records come from the VGPR spill check build above, so
           # this step adds no extra build when the baseline cache hits.
-          "$GGML_PYTHON" scripts/hip/gcn-cdna-metrics.py compare hip-baseline-metrics build/ggml/src/ggml-hip \
+          "$GGML_PYTHON" scripts/hip/gcn-cdna-metrics.py compare hip-baseline-metrics build-metrics/ggml/src/ggml-hip \
             --baseline-sizes hip-baseline-metrics/code-sizes.tsv \
             --dump hip-kernel-metrics-deltas.tsv || check_failed=true
           if [ ! -s hip-kernel-metrics-deltas.tsv ]; then
